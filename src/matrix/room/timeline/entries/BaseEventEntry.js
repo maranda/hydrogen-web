@@ -1,22 +1,14 @@
 /*
+Copyright 2025 New Vector Ltd.
 Copyright 2021 The Matrix.org Foundation C.I.C.
 
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
+SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Element-Commercial
+Please see LICENSE files in the repository root for full details.
 */
 
 import {BaseEntry} from "./BaseEntry";
 import {REDACTION_TYPE} from "../../common";
-import {createAnnotation, ANNOTATION_RELATION_TYPE, getRelationFromContent} from "../relations.js";
+import {createAnnotation, ANNOTATION_RELATION_TYPE, getRelationFromContent, REFERENCE_RELATION_TYPE} from "../relations.js";
 import {PendingAnnotation} from "../PendingAnnotation.js";
 import {createReplyContent} from "./reply.js"
 
@@ -33,6 +25,10 @@ export class BaseEventEntry extends BaseEntry {
 
     get isReply() {
         return !!this.relation?.["m.in_reply_to"];
+    }
+
+    get isReference() {
+        return this.relation?.rel_type === REFERENCE_RELATION_TYPE;
     }
 
     get isRedacting() {

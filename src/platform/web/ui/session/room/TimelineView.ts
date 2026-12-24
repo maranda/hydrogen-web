@@ -1,45 +1,34 @@
 /*
+Copyright 2025 New Vector Ltd.
 Copyright 2020 Bruno Windels <bruno@windels.cloud>
 
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
+SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Element-Commercial
+Please see LICENSE files in the repository root for full details.
 */
 
 import {ListView} from "../../general/ListView";
-import type {IView} from "../../general/types";
 import {TemplateView, Builder} from "../../general/TemplateView";
 import {IObservableValue} from "../../general/BaseUpdateView";
-import {MissingAttachmentView} from "./timeline/MissingAttachmentView.js";
-import {AnnouncementView} from "./timeline/AnnouncementView.js";
-import {RedactedView} from "./timeline/RedactedView.js";
-import {SimpleTile} from "../../../../../domain/session/room/timeline/tiles/SimpleTile.js";
 import {BaseObservableList as ObservableList} from "../../../../../observable/list/BaseObservableList";
+import type {IView} from "../../general/types";
+import type {ITile} from "../../../../../domain/session/room/timeline/tiles/ITile";
 
 export interface TileView extends IView {
-    readonly value: SimpleTile;
+    readonly value: ITile;
     onClick(event: UIEvent);
 } 
 export type TileViewConstructor = new (
-    tile: SimpleTile,
+    tile: ITile,
     viewClassForTile: ViewClassForEntryFn,
     renderFlags?: { reply?: boolean, interactive?: boolean }
 ) => TileView;
-export type ViewClassForEntryFn = (tile: SimpleTile) => TileViewConstructor;
+export type ViewClassForEntryFn = (tile: ITile) => TileViewConstructor;
 
 //import {TimelineViewModel} from "../../../../../domain/session/room/timeline/TimelineViewModel.js";
 export interface TimelineViewModel extends IObservableValue {
     showJumpDown: boolean;
-    tiles: ObservableList<SimpleTile>;
-    setVisibleTileRange(start?: SimpleTile, end?: SimpleTile);
+    tiles: ObservableList<ITile>;
+    setVisibleTileRange(start?: ITile, end?: ITile);
 }
 
 function bottom(node: HTMLElement): number {
@@ -184,11 +173,11 @@ export class TimelineView extends TemplateView<TimelineViewModel> {
     }
 }
 
-class TilesListView extends ListView<SimpleTile, TileView> {
+class TilesListView extends ListView<ITile, TileView> {
 
     private onChanged: () => void;
 
-    constructor(tiles: ObservableList<SimpleTile>, onChanged: () => void, private readonly viewClassForTile: ViewClassForEntryFn) {
+    constructor(tiles: ObservableList<ITile>, onChanged: () => void, private readonly viewClassForTile: ViewClassForEntryFn) {
         super({
             list: tiles,
             onItemClick: (tileView, evt) => tileView.onClick(evt),
@@ -204,7 +193,7 @@ class TilesListView extends ListView<SimpleTile, TileView> {
         this.onChanged();
     }
 
-    onUpdate(index: number, value: SimpleTile, param: any) {
+    onUpdate(index: number, value: ITile, param: any) {
         if (param === "shape") {
             const ExpectedClass = this.viewClassForTile(value);
             const child = this.getChildInstanceByIndex(index);
@@ -220,17 +209,17 @@ class TilesListView extends ListView<SimpleTile, TileView> {
         this.onChanged();
     }
 
-    onAdd(idx: number, value: SimpleTile) {
+    onAdd(idx: number, value: ITile) {
         super.onAdd(idx, value);
         this.onChanged();
     }
 
-    onRemove(idx: number, value: SimpleTile) {
+    onRemove(idx: number, value: ITile) {
         super.onRemove(idx, value);
         this.onChanged();
     }
 
-    onMove(fromIdx: number, toIdx: number, value: SimpleTile) {
+    onMove(fromIdx: number, toIdx: number, value: ITile) {
         super.onMove(fromIdx, toIdx, value);
         this.onChanged();
     }

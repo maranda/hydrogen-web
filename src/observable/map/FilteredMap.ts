@@ -1,17 +1,9 @@
 /*
+Copyright 2025 New Vector Ltd.
 Copyright 2020 Bruno Windels <bruno@windels.cloud>
 
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
+SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Element-Commercial
+Please see LICENSE files in the repository root for full details.
 */
 
 import {BaseObservableMap, Filter} from "./index";
@@ -47,13 +39,13 @@ export class FilteredMap<K, V> extends BaseObservableMap<K, V> {
      */
     _reapplyFilter(silent = false): void {
         if (this._filter) {
-            const oldIncluded = this._included;
             this._included = this._included || new Map();
             for (const [key, value] of this._source) {
                 const isIncluded = this._filter(value, key);
+                const oldIncluded = this._included.get(key);
                 this._included.set(key, isIncluded);
                 if (!silent) {
-                    const wasIncluded = oldIncluded ? oldIncluded.get(key) : true;
+                    const wasIncluded = oldIncluded ? oldIncluded : true;
                     this._emitForUpdate(wasIncluded, isIncluded, key, value);
                 }
             }

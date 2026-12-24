@@ -1,18 +1,10 @@
 /*
-Copyright 2020 Bruno Windels <bruno@windels.cloud>
+Copyright 2025 New Vector Ltd.
 Copyright 2020, 2021 The Matrix.org Foundation C.I.C.
+Copyright 2020 Bruno Windels <bruno@windels.cloud>
 
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
+SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Element-Commercial
+Please see LICENSE files in the repository root for full details.
 */
 
 import {createEnum} from "../utils/enum";
@@ -32,8 +24,6 @@ import {SSOLoginHelper} from "./login/SSOLoginHelper";
 import {getDehydratedDevice} from "./e2ee/Dehydration.js";
 import {Registration} from "./registration/Registration";
 import {FeatureSet} from "../features";
-import {SessionFactory} from "./SessionFactory";
-import {Storage} from "./storage/idb/Storage";
 
 export const LoadStatus = createEnum(
     "NotLoading",
@@ -72,12 +62,6 @@ export class Client {
         this._workerPromise = platform.loadOlmWorker();
         this._accountSetup = undefined;
         this._features = features;
-        this._reconnector = new Reconnector({
-            onlineStatus: this._platform.onlineStatus,
-            retryDelay: new ExponentialRetryDelay(this._platform.clock.createTimeout),
-            createMeasure: this._platform.clock.createMeasure
-        });
-        this._sessionFactory = new SessionFactory({platform, features, reconnector: this._reconnector});
     }
 
     createNewSessionId() {
@@ -96,7 +80,11 @@ export class Client {
         await this._platform.logger.run("load session", async log => {
             log.set("id", sessionId);
             try {
-                await this._loadSessionInfo(sessionId, null, log);
+                const sessionInfo = await this._platform.sessionInfoStorage.get(sessionId);
+                if (!sessionInfo) {
+                    throw new Error("Invalid session id: " + sessionId);
+                }
+                await this._loadSessionInfo(sessionInfo, null, log);
                 log.set("status", this._status.get());
             } catch (err) {
                 log.catch(err);
@@ -152,41 +140,20 @@ export class Client {
         return registration;
     }
 
-    async doGuestLogin(homeserver) {
-        const currentStatus = this._status.get();
-        if (currentStatus !== LoadStatus.LoginFailed &&
-            currentStatus !== LoadStatus.NotLoading &&
-            currentStatus !== LoadStatus.Error) {
-            return;
-        }
-        this._resetStatus();
-
-        await this._platform.logger.run("login", async log => {
-            this._status.set(LoadStatus.Login);
-            try {
-                const request = this._platform.request;
-                const hsApi = new HomeServerApi({homeserver: homeserver, request: request});
-                const loginData = await hsApi.guestLogin().response();
-                await this.startWithAuthData({
-                    accessToken: loginData.access_token,
-                    deviceId: loginData.device_id,
-                    userId: loginData.user_id,
-                    homeserver: homeserver
-                });
-            } catch (err) {
-                this._error = err;
-                this._status.set(LoadStatus.Error);
-            }
-        });
-    }
-
     /** Method to start client after registration or with given access token.
      * To start the client after registering, use `startWithAuthData(registration.authData)`.
      * `homeserver` won't be resolved or normalized using this method,
-     * use `lookupHomeserver` first if needed (not needed after registration) */
-    async startWithAuthData({accessToken, deviceId, userId, homeserver}) {
+     * use `lookupHomeserver` first if needed (not needed after registration) 
+     * 
+     * Setting isReadOnly to false disables OTK uploads.
+     * Only do this if you're sure that you will never send encrypted messages.
+     * */
+    async startWithAuthData({accessToken, deviceId, userId, homeserver, isReadOnly = false}) {
         await this._platform.logger.run("startWithAuthData", async (log) => {
-            await this._createSessionAfterAuth({accessToken, deviceId, userId, homeserver}, true, log);
+            if (isReadOnly) {
+                log.set("isReadonly (Disabled OTK Upload)", true);
+            }
+            await this._createSessionAfterAuth({accessToken, deviceId, userId, homeserver}, true, isReadOnly, log);
         });
     }
 
@@ -229,11 +196,11 @@ export class Client {
                 }
                 return;
             }
-            await this._createSessionAfterAuth(sessionInfo, inspectAccountSetup, log);
+            await this._createSessionAfterAuth(sessionInfo, inspectAccountSetup, false, log);
         });
     }
 
-    async _createSessionAfterAuth({deviceId, userId, accessToken, homeserver}, inspectAccountSetup, log) {
+    async _createSessionAfterAuth({deviceId, userId, accessToken, homeserver}, inspectAccountSetup, isReadOnly, log) {
         const id = this.createNewSessionId();
         const lastUsed = this._platform.clock.now();
         const sessionInfo = {
@@ -244,6 +211,7 @@ export class Client {
             homeserver,
             accessToken,
             lastUsed,
+            isReadOnly,
         };
         let dehydratedDevice;
         if (inspectAccountSetup) {
@@ -257,7 +225,7 @@ export class Client {
         // LoadStatus.Error in case of an error,
         // so separate try/catch
         try {
-            await this._loadSessionInfo(id, dehydratedDevice, log);
+            await this._loadSessionInfo(sessionInfo, dehydratedDevice, log);
             log.set("status", this._status.get());
         } catch (err) {
             log.catch(err);
@@ -268,65 +236,114 @@ export class Client {
         }
     }
 
-    async _loadSessionInfo(sessionId, dehydratedDevice, log) {
+    async _loadSessionInfo(sessionInfo, dehydratedDevice, log) {
         log.set("appVersion", this._platform.version);
-
-        const sessionInfo = await this._platform.sessionInfoStorage.get(sessionId);
-        if (!sessionInfo) {
-            throw new Error("Invalid session id: " + sessionId);
-        }
-
+        const clock = this._platform.clock;
         this._sessionStartedByReconnector = false;
         this._status.set(LoadStatus.Loading);
+        this._reconnector = new Reconnector({
+            onlineStatus: this._platform.onlineStatus,
+            retryDelay: new ExponentialRetryDelay(clock.createTimeout),
+            createMeasure: clock.createMeasure,
+        });
+        const hsApi = new HomeServerApi({
+            homeserver: sessionInfo.homeServer,
+            accessToken: sessionInfo.accessToken,
+            request: this._platform.request,
+            reconnector: this._reconnector,
+        });
         this._sessionId = sessionInfo.id;
-        this._storage = await this._platform.storageFactory.create(sessionInfo.id, log);
-
+        this._storage = await this._platform.storageFactory.create(
+            sessionInfo.id,
+            log
+        );
+        // no need to pass access token to session
+        const filteredSessionInfo = {
+            id: sessionInfo.id,
+            deviceId: sessionInfo.deviceId,
+            userId: sessionInfo.userId,
+            homeserver: sessionInfo.homeServer,
+            isReadOnly: sessionInfo.isReadOnly,
+        };
         const olm = await this._olmPromise;
         let olmWorker = null;
         if (this._workerPromise) {
             olmWorker = await this._workerPromise;
         }
+        this._requestScheduler = new RequestScheduler({ hsApi, clock });
+        this._requestScheduler.start();
 
-        this._reconnector.start();
+        const lastVersionsResponse = await hsApi
+            .versions({ timeout: 10000, log })
+            .response();
+        const mediaRepository = new MediaRepository({
+            homeserver: sessionInfo.homeServer,
+            platform: this._platform,
+            serverVersions: lastVersionsResponse.versions,
+        });
 
-        const {session, scheduler} = this._sessionFactory.make({
+        // Let the serviceWorkerHandler know of this access-token and homeserver
+        this._platform.updateService.updateAuthData({
+            accessToken: sessionInfo.accessToken,
+            homeserver: sessionInfo.homeServer,
+        });
+
+        this._session = new Session({
             storage: this._storage,
+            sessionInfo: filteredSessionInfo,
+            hsApi: this._requestScheduler.hsApi,
             olm,
             olmWorker,
-            sessionInfo,
+            mediaRepository,
+            platform: this._platform,
+            features: this._features,
         });
-        this._session = session;
-        this._requestScheduler = scheduler;
-        this._requestScheduler.start();
         await this._session.load(log);
-
         if (dehydratedDevice) {
-            await log.wrap("dehydrateIdentity", log => this._session.dehydrateIdentity(dehydratedDevice, log));
-            await this._session.setupDehydratedDevice(dehydratedDevice.key, log);
+            await log.wrap("dehydrateIdentity", (log) =>
+                this._session.dehydrateIdentity(dehydratedDevice, log)
+            );
+            await this._session.setupDehydratedDevice(
+                dehydratedDevice.key,
+                log
+            );
         } else if (!this._session.hasIdentity) {
             this._status.set(LoadStatus.SessionSetup);
-            await log.wrap("createIdentity", log => this._session.createIdentity(log));
+            await log.wrap("createIdentity", (log) =>
+                this._session.createIdentity(log)
+            );
         }
 
-        this._sync = this._platform.syncFactory.make({
+        this._sync = new Sync({
             hsApi: this._requestScheduler.hsApi,
             storage: this._storage,
             session: this._session,
+            logger: this._platform.logger,
         });
         // notify sync and session when back online
-        this._reconnectSubscription = this._reconnector.connectionStatus.subscribe(state => {
-            if (state === ConnectionStatus.Online) {
-                this._platform.logger.runDetached("reconnect", async log => {
-                    // needs to happen before sync and session or it would abort all requests
-                    this._requestScheduler.start();
-                    await this._sync.start();
-                    this._sessionStartedByReconnector = true;
-                    const d = dehydratedDevice;
-                    dehydratedDevice = undefined;
-                    await log.wrap("session start", log => this._session.start(this._reconnector.lastVersionsResponse, d, log));
-                });
-            }
-        });
+        this._reconnectSubscription =
+            this._reconnector.connectionStatus.subscribe((state) => {
+                if (state === ConnectionStatus.Online) {
+                    this._platform.logger.runDetached(
+                        "reconnect",
+                        async (log) => {
+                            // needs to happen before sync and session or it would abort all requests
+                            this._requestScheduler.start();
+                            this._sync.start();
+                            this._sessionStartedByReconnector = true;
+                            const d = dehydratedDevice;
+                            dehydratedDevice = undefined;
+                            await log.wrap("session start", (log) =>
+                                this._session.start(
+                                    this._reconnector.lastVersionsResponse,
+                                    d,
+                                    log
+                                )
+                            );
+                        }
+                    );
+                }
+            });
         await log.wrap("wait first sync", () => this._waitForFirstSync());
         if (this._isDisposed) {
             return;
@@ -338,19 +355,36 @@ export class Client {
         // started to session, so check first
         // to prevent an extra /versions request
         if (!this._sessionStartedByReconnector) {
-            const lastVersionsResponse = await this._requestScheduler.hsApi.versions({timeout: 10000, log}).response();
             if (this._isDisposed) {
                 return;
             }
             const d = dehydratedDevice;
             dehydratedDevice = undefined;
             // log as ref as we don't want to await it
-            await log.wrap("session start", log => this._session.start(lastVersionsResponse, d, log));
+            await log.wrap("session start", (log) =>
+                this._session.start(lastVersionsResponse, d, log)
+            );
         }
     }
 
+    /**
+     * Update the access token in use by the client.
+     * Will also update the token in session storage.
+     * @param {string} token A Matrix Access Token 
+     */
+    async updateAccessToken(token) {
+        if (!this._session) {
+            throw Error("No session loaded, cannot update access token");
+        }
+        this._session.updateAccessToken(token);
+        this._platform.updateService.updateAuthData({
+            accessToken: token,
+        });
+        await this._platform.sessionInfoStorage.updateAccessToken(this._sessionId, token);
+    }
+
     async _waitForFirstSync() {
-        await this._sync.start();
+        this._sync.start();
         this._status.set(LoadStatus.FirstSync);
         // only transition into Ready once the first sync has succeeded
         this._waitForFirstSyncHandle = this._sync.status.waitFor(s => {
@@ -441,7 +475,7 @@ export class Client {
     }
 
     get _isDisposed() {
-        return !this._reconnector.isStarted;
+        return !this._reconnector;
     }
 
     startLogout(sessionId) {
@@ -477,7 +511,7 @@ export class Client {
             this._reconnectSubscription();
             this._reconnectSubscription = null;
         }
-        this._reconnector.stop();
+        this._reconnector = null;
         if (this._requestScheduler) {
             this._requestScheduler.stop();
             this._requestScheduler = null;

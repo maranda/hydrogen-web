@@ -1,18 +1,10 @@
 /*
-Copyright 2020 Bruno Windels <bruno@windels.cloud>
+Copyright 2025 New Vector Ltd.
 Copyright 2020, 2021 The Matrix.org Foundation C.I.C.
+Copyright 2020 Bruno Windels <bruno@windels.cloud>
 
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
+SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Element-Commercial
+Please see LICENSE files in the repository root for full details.
 */
 
 import {Room} from "./room/Room.js";
@@ -33,9 +25,9 @@ import {KeyLoader as MegOlmKeyLoader} from "./e2ee/megolm/decryption/KeyLoader";
 import {KeyBackup} from "./e2ee/megolm/keybackup/KeyBackup";
 import {CrossSigning} from "./verification/CrossSigning";
 import {Encryption as MegOlmEncryption} from "./e2ee/megolm/Encryption.js";
-import {MEGOLM_ALGORITHM} from "./e2ee/common.js";
+import {MEGOLM_ALGORITHM} from "./e2ee/common";
 import {RoomEncryption} from "./e2ee/RoomEncryption.js";
-import {DeviceTracker} from "./e2ee/DeviceTracker.js";
+import {DeviceTracker} from "./e2ee/DeviceTracker";
 import {LockMap} from "../utils/LockMap";
 import {groupBy} from "../utils/groupBy";
 import {
@@ -43,21 +35,21 @@ import {
     readKey as ssssReadKey,
     writeKey as ssssWriteKey,
     removeKey as ssssRemoveKey,
-    keyFromDehydratedDeviceKey as createSSSSKeyFromDehydratedDeviceKey
+    keyFromDehydratedDeviceKey as createSSSSKeyFromDehydratedDeviceKey,
+    SecretStorage,
+    SecretSharing,
+    SecretFetcher
 } from "./ssss/index";
-import {SecretStorage} from "./ssss/SecretStorage";
 import {ObservableValue, RetainedObservableValue} from "../observable/value";
 import {CallHandler} from "./calls/CallHandler";
 import {RoomStateHandlerSet} from "./room/state/RoomStateHandlerSet";
-import {EventKey} from "./room/timeline/EventKey";
-import {createEventEntry} from "./room/timeline/persistence/common";
 
 const PICKLE_KEY = "DEFAULT_KEY";
 const PUSHER_KEY = "pusher";
 
 export class Session {
     // sessionInfo contains deviceId, userId and homeserver
-    constructor({storage, hsApi, sessionInfo, olm, olmWorker, platform, mediaRepository, features, sendQueuePool}) {
+    constructor({storage, hsApi, sessionInfo, olm, olmWorker, platform, mediaRepository, features}) {
         this._platform = platform;
         this._storage = storage;
         this._hsApi = hsApi;
@@ -80,6 +72,9 @@ export class Session {
         this._roomsBeingCreated = new ObservableMap();
         this._user = new User(sessionInfo.userId);
         this._roomStateHandler = new RoomStateHandlerSet();
+        if (features.calls) {
+            this._setupCallHandler();
+        }
         this._deviceMessageHandler = new DeviceMessageHandler({storage, callHandler: this._callHandler});
         this._olm = olm;
         this._olmUtil = null;
@@ -92,9 +87,8 @@ export class Session {
         this._getSyncToken = () => this.syncToken;
         this._olmWorker = olmWorker;
         this._keyBackup = new ObservableValue(undefined);
-        this._crossSigning = undefined;
+        this._crossSigning = new ObservableValue(undefined);
         this._observedRoomStatus = new Map();
-        this.sendQueuePool = sendQueuePool;
 
         if (olm) {
             this._olmUtil = new olm.Utility();
@@ -109,10 +103,9 @@ export class Session {
         this._createRoomEncryption = this._createRoomEncryption.bind(this);
         this._forgetArchivedRoom = this._forgetArchivedRoom.bind(this);
         this.needsKeyBackup = new ObservableValue(false);
-
-        if (features.calls) {
-            this._setupCallHandler();
-        }
+        this._secretFetcher = new SecretFetcher();
+        this._secretSharing = null;
+        this._secretStorage = null;
     }
 
     get fingerprintKey() {
@@ -123,10 +116,6 @@ export class Session {
         return this._hasSecretStorageKey;
     }
 
-    get sessionId() {
-        return this._sessionInfo.id;
-    }
-
     get deviceId() {
         return this._sessionInfo.deviceId;
     }
@@ -135,25 +124,12 @@ export class Session {
         return this._sessionInfo.userId;
     }
 
-    get homeserver() {
-        return this._sessionInfo.homeServer;
-    }
-
-    get accessToken() {
-        return this._sessionInfo.accessToken;
-    }
-
     get callHandler() {
         return this._callHandler;
     }
 
-    async isGuest() {
-        if (typeof this._guestUser !== 'undefined') {
-            return this._guestUser;
-        }
-        const whoami = await this._hsApi.whoami().response();
-        this._guestUser = whoami.is_guest;
-        return Boolean(whoami.is_guest);
+    get features() {
+        return this._features;
     }
 
     _setupCallHandler() {
@@ -189,7 +165,7 @@ export class Session {
     }
 
     // called once this._e2eeAccount is assigned
-    _setupEncryption() {
+    async _setupEncryption() {
         // TODO: this should all go in a wrapper in e2ee/ that is bootstrapped by passing in the account
         // and can create RoomEncryption objects and handle encrypted to_device messages and device list changes.
         const senderKeyLock = new LockMap();
@@ -223,6 +199,20 @@ export class Session {
         });
         this._megolmDecryption = new MegOlmDecryption(this._keyLoader, this._olmWorker);
         this._deviceMessageHandler.enableEncryption({olmDecryption, megolmDecryption: this._megolmDecryption});
+        this._secretSharing = new SecretSharing({
+            hsApi: this._hsApi,
+            storage: this._storage,
+            deviceMessageHandler: this._deviceMessageHandler,
+            deviceTracker: this._deviceTracker,
+            ourUserId: this.userId,
+            olmEncryption: this._olmEncryption,
+            crypto: this._platform.crypto,
+            encoding: this._platform.encoding,
+            crossSigning: this._crossSigning,
+            logger: this._platform.logger,
+        });
+        await this._secretSharing.load();
+        this._secretFetcher.setSecretSharing(this._secretSharing);
     }
 
     _createRoomEncryption(room, encryptionParams) {
@@ -263,7 +253,7 @@ export class Session {
      * Enable secret storage by providing the secret storage credential.
      * This will also see if there is a megolm key backup and try to enable that if so.
      *
-     * @param  {string} type       either "passphrase" or "recoverykey"
+     * @param  {KeyType} type       either KeyType.RecoveryKey (0) or KeyType.Passphrase (1)
      * @param  {string} credential either the passphrase or the recovery key, depending on the type
      * @return {Promise} resolves or rejects after having tried to enable secret storage
      */
@@ -274,18 +264,15 @@ export class Session {
             }
             if (this._keyBackup.get()) {
                 this._keyBackup.get().dispose();
-                this._keyBackup.set(null);
+                this._keyBackup.set(undefined);
             }
             const key = await ssssKeyFromCredential(type, credential, this._storage, this._platform, this._olm);
-            // and create key backup, which needs to read from accountData
-            const readTxn = await this._storage.readTxn([
-                this._storage.storeNames.accountData,
-            ]);
-            if (await this._createKeyBackup(key, readTxn, log)) {
+            if (await this._tryLoadSecretStorage(key, log)) {
                 // only after having read a secret, write the key
                 // as we only find out if it was good if the MAC verification succeeds
                 await this._writeSSSSKey(key, log);
-                this._keyBackup.get().flush(log);
+                await this._keyBackup.get()?.start(log);
+                await this._crossSigning.get()?.start(log);
                 return key;
             } else {
                 throw new Error("Could not read key backup with the given key");
@@ -339,39 +326,40 @@ export class Session {
                 }
             }
             this._keyBackup.get().dispose();
-            this._keyBackup.set(null);
+            this._keyBackup.set(undefined);
+        }
+        const crossSigning = this._crossSigning.get();
+        if (crossSigning) {
+            crossSigning.dispose();
+            this._crossSigning.set(undefined);
         }
     }
 
-    _createKeyBackup(ssssKey, txn, log) {
-        return log.wrap("enable key backup", async log => {
-            try {
-                const secretStorage = new SecretStorage({key: ssssKey, platform: this._platform});
-                const keyBackup = await KeyBackup.fromSecretStorage(
-                    this._platform,
-                    this._olm,
-                    secretStorage,
+    _tryLoadSecretStorage(ssssKey, log) {
+        return log.wrap("enable secret storage", async log => {
+            const secretStorage = new SecretStorage({key: ssssKey, platform: this._platform, storage: this._storage});
+            const isValid = await secretStorage.hasValidKeyForAnyAccountData();
+            log.set("isValid", isValid);
+            if (isValid) {
+                this._secretStorage = secretStorage;
+                await this._loadSecretStorageServices(secretStorage, log);
+                this._secretFetcher.setSecretStorage(secretStorage);
+            }
+            return isValid;
+        });
+    }
+
+    async _loadSecretStorageServices(secretStorage, log) {
+        try {
+            await log.wrap("enable key backup", async log => {
+                const keyBackup = new KeyBackup(
                     this._hsApi,
+                    this._olm,
                     this._keyLoader,
                     this._storage,
-                    txn
+                    this._platform,
                 );
-                if (keyBackup) {
-                    if (this._features.crossSigning) {
-                        this._crossSigning = new CrossSigning({
-                            storage: this._storage,
-                            secretStorage,
-                            platform: this._platform,
-                            olm: this._olm,
-                            deviceTracker: this._deviceTracker,
-                            hsApi: this._hsApi,
-                            ownUserId: this.userId,
-                            e2eeAccount: this._e2eeAccount
-                        });
-                        await log.wrap("enable cross-signing", log => {
-                            return this._crossSigning.init(log);
-                        });
-                    }
+                if (await keyBackup.load(secretStorage, log)) {
                     for (const room of this._rooms.values()) {
                         if (room.isEncrypted) {
                             room.enableKeyBackup(keyBackup);
@@ -382,11 +370,10 @@ export class Session {
                 } else {
                     log.set("no_backup", true);
                 }
-            } catch (err) {
-                log.catch(err);
-            }
-            return false;
-        });
+            });
+        } catch (err) {
+            log.catch(err);
+        }
     }
 
     /**
@@ -402,6 +389,14 @@ export class Session {
         return this._crossSigning;
     }
 
+    get secretSharing() {
+        return this._secretSharing;
+    }
+
+    get secretFetcher() {
+        return this._secretFetcher;
+    }
+
     get hasIdentity() {
         return !!this._e2eeAccount;
     }
@@ -412,10 +407,13 @@ export class Session {
             if (!this._e2eeAccount) {
                 this._e2eeAccount = await this._createNewAccount(this._sessionInfo.deviceId, this._storage);
                 log.set("keys", this._e2eeAccount.identityKeys);
-                this._setupEncryption();
+                await this._setupEncryption();
             }
-            await this._e2eeAccount.generateOTKsIfNeeded(this._storage, log);
-            await log.wrap("uploadKeys", log => this._e2eeAccount.uploadKeys(this._storage, false, log));
+            if (!this._sessionInfo.isReadOnly) {
+                await this._e2eeAccount.generateOTKsIfNeeded(this._storage, log);
+                await log.wrap("uploadKeys", log => this._e2eeAccount.uploadKeys(this._storage, false, log));
+            }
+            await this._createCrossSigning();
         }
     }
 
@@ -490,6 +488,8 @@ export class Session {
             this._storage.storeNames.timelineEvents,
             this._storage.storeNames.timelineFragments,
             this._storage.storeNames.pendingEvents,
+            this._storage.storeNames.accountData,
+            this._storage.storeNames.crossSigningKeys,
         ]);
         // restore session object
         this._syncInfo = await txn.session.get("sync");
@@ -506,8 +506,8 @@ export class Session {
             });
             if (this._e2eeAccount) {
                 log.set("keys", this._e2eeAccount.identityKeys);
-                this._setupEncryption();
             }
+            this._setupEncryption();
         }
         const pendingEventsByRoomId = await this._getPendingEventsByRoom(txn);
         // load invites
@@ -532,6 +532,39 @@ export class Session {
                 room.setInvite(invite);
             }
         }
+        if (this._olm && this._e2eeAccount) {
+            // try set up session backup and cross-signing if we stored the ssss key
+            const ssssKey = await ssssReadKey(txn);
+            if (ssssKey) {
+                // this will close the txn above, so we do it last
+                await this._tryLoadSecretStorage(ssssKey, log);
+            }
+        }
+        if (this._e2eeAccount) {
+            await this._createCrossSigning();
+        }
+    }
+
+    async _createCrossSigning() {
+        if (this._features.crossSigning) {
+            this._platform.logger.run("enable cross-signing", async log => {
+                const crossSigning = new CrossSigning({
+                    storage: this._storage,
+                    secretFetcher: this._secretFetcher,
+                    platform: this._platform,
+                    olm: this._olm,
+                    olmUtil: this._olmUtil,
+                    deviceTracker: this._deviceTracker,
+                    deviceMessageHandler: this._deviceMessageHandler,
+                    hsApi: this._hsApi,
+                    ownUserId: this.userId,
+                    e2eeAccount: this._e2eeAccount,
+                    deviceId: this.deviceId,
+                });
+                await crossSigning.load(log);
+                this._crossSigning.set(crossSigning);
+            });
+        }
     }
 
     dispose() {
@@ -545,6 +578,7 @@ export class Session {
         this._e2eeAccount = undefined;
         this._callHandler?.dispose();
         this._callHandler = undefined;
+        this._crossSigning.get()?.dispose();
         for (const room of this._rooms.values()) {
             room.dispose();
         }
@@ -567,35 +601,21 @@ export class Session {
             // TODO: what can we do if this throws?
             await txn.complete();
         }
-        // enable session backup, this requests the latest backup version
-        if (!this._keyBackup.get()) {
-            if (dehydratedDevice) {
-                await log.wrap("SSSSKeyFromDehydratedDeviceKey", async log => {
-                    const ssssKey = await createSSSSKeyFromDehydratedDeviceKey(dehydratedDevice.key, this._storage, this._platform);
-                    if (ssssKey) {
+        // try if the key used to decrypt the dehydrated device also fits for secret storage
+        if (dehydratedDevice) {
+            await log.wrap("SSSSKeyFromDehydratedDeviceKey", async log => {
+                const ssssKey = await createSSSSKeyFromDehydratedDeviceKey(dehydratedDevice.key, this._storage, this._platform);
+                if (ssssKey) {
+                    if (await this._tryLoadSecretStorage(ssssKey, log)) {
                         log.set("success", true);
                         await this._writeSSSSKey(ssssKey);
                     }
-                });
-            }
-            const txn = await this._storage.readTxn([
-                this._storage.storeNames.session,
-                this._storage.storeNames.accountData,
-            ]);
-            // try set up session backup if we stored the ssss key
-            const ssssKey = await ssssReadKey(txn);
-            if (ssssKey) {
-                // txn will end here as this does a network request
-                if (await this._createKeyBackup(ssssKey, txn, log)) {
-                    this._keyBackup.get()?.flush(log);
                 }
-            }
-            if (!this._keyBackup.get()) {
-                // null means key backup isn't configured yet
-                // as opposed to undefined, which means we're still checking
-                this._keyBackup.set(null);
-            }
+            });
         }
+        await this._keyBackup.get()?.start(log);
+        await this._crossSigning.get()?.start(log);
+        
         // restore unfinished operations, like sending out room keys
         const opsTxn = await this._storage.readWriteTxn([
             this._storage.storeNames.operations
@@ -645,7 +665,6 @@ export class Session {
 
     /** @internal */
     createJoinedRoom(roomId, pendingEvents) {
-        const sendQueue = this.sendQueuePool.createQueue(roomId, pendingEvents);
         return new Room({
             roomId,
             getSyncToken: this._getSyncToken,
@@ -657,8 +676,7 @@ export class Session {
             user: this._user,
             createRoomEncryption: this._createRoomEncryption,
             platform: this._platform,
-            roomStateHandler: this._roomStateHandler,
-            sendQueue
+            roomStateHandler: this._roomStateHandler
         });
     }
 
@@ -681,22 +699,6 @@ export class Session {
         return room;
     }
 
-    /** @internal */
-    _createWorldReadableRoom(roomId) {
-        return new Room({
-            roomId,
-            getSyncToken: this._getSyncToken,
-            storage: this._storage,
-            emitCollectionChange: this._roomUpdateCallback,
-            hsApi: this._hsApi,
-            mediaRepository: this._mediaRepository,
-            pendingEvents: [],
-            user: this._user,
-            platform: this._platform,
-            roomStateHandler: this._roomStateHandler
-        });
-    }
-
     get invites() {
         return this._invites;
     }
@@ -717,9 +719,9 @@ export class Session {
         return this._roomsBeingCreated;
     }
 
-    createRoom(options) {
+    async createRoom(options) {
         let roomBeingCreated;
-        this._platform.logger.runDetached("create room", async log => {
+        await this._platform.logger.run("create room", async log => {
             const id = `local-${Math.floor(this._platform.random() * Number.MAX_SAFE_INTEGER)}`;
             roomBeingCreated = new RoomBeingCreated(
                 id, options, this._roomsBeingCreatedUpdateCallback,
@@ -764,6 +766,7 @@ export class Session {
             e2eeAccountChanges: null,
             hasNewRoomKeys: false,
             deviceMessageDecryptionResults: null,
+            changedDevices: null,
         };
         const syncToken = syncResponse.next_batch;
         if (syncToken !== this.syncToken) {
@@ -781,6 +784,7 @@ export class Session {
         const deviceLists = syncResponse.device_lists;
         if (this._deviceTracker && Array.isArray(deviceLists?.changed) && deviceLists.changed.length) {
             await log.wrap("deviceLists", log => this._deviceTracker.writeDeviceChanges(deviceLists.changed, txn, log));
+            changes.changedDevices = deviceLists.changed;
         }
 
         if (preparation) {
@@ -818,7 +822,7 @@ export class Session {
         // to-device messages, to help us avoid throwing away one-time-keys that we
         // are about to receive messages for
         // (https://github.com/vector-im/riot-web/issues/2782).
-        if (!isCatchupSync) {
+        if (this._e2eeAccount && !isCatchupSync && !this._sessionInfo.isReadOnly) {
             const needsToUploadOTKs = await this._e2eeAccount.generateOTKsIfNeeded(this._storage, log);
             if (needsToUploadOTKs) {
                 await log.wrap("uploadKeys", log => this._e2eeAccount.uploadKeys(this._storage, false, log));
@@ -829,6 +833,9 @@ export class Session {
         }
         if (changes.deviceMessageDecryptionResults) {
             await this._deviceMessageHandler.afterSyncCompleted(changes.deviceMessageDecryptionResults, this._deviceTracker, this._hsApi, log);
+        }
+        if (changes.changedDevices?.includes(this.userId)) {
+            this._secretSharing?.checkSecretValidity();
         }
     }
 
@@ -1073,111 +1080,6 @@ export class Session {
         });
     }
 
-    loadWorldReadableRoom(roomId, log = null) {
-        return this._platform.logger.wrapOrRun(log, "loadWorldReadableRoom", async log => {
-            log.set("id", roomId);
-
-            const room = this._createWorldReadableRoom(roomId);
-            let response = await this._fetchWorldReadableRoomEvents(roomId, 100, 'b', null, log);
-            // Note: response.end to be used in the next call for sync functionality
-
-            let summary = await this._prepareWorldReadableRoomSummary(roomId, log);
-            const txn = await this._storage.readTxn([
-                this._storage.storeNames.timelineFragments,
-                this._storage.storeNames.timelineEvents,
-                this._storage.storeNames.roomMembers,
-            ]);
-            await room.load(summary, txn, log);
-
-            return room;
-        });
-    }
-
-    async _prepareWorldReadableRoomSummary(roomId, log = null) {
-        return this._platform.logger.wrapOrRun(log, "prepareWorldReadableRoomSummary", async log => {
-            log.set("id", roomId);
-
-            let summary = {};
-            const resp = await this._hsApi.currentState(roomId).response();
-            for ( let i=0; i<resp.length; i++ ) {
-                if ( resp[i].type === 'm.room.name') {
-                    summary["name"] = resp[i].content.name;
-                } else if ( resp[i].type === 'm.room.canonical_alias' ) {
-                    summary["canonicalAlias"] = resp[i].content.alias;
-                } else if ( resp[i].type === 'm.room.avatar' ) {
-                    summary["avatarUrl"] = resp[i].content.url;
-                }
-            }
-
-            return summary;
-        });
-    }
-
-    async _fetchWorldReadableRoomEvents(roomId, limit = 30, dir = 'b', end = null, log = null) {
-        return this._platform.logger.wrapOrRun(log, "fetchWorldReadableRoomEvents", async log => {
-            log.set("id", roomId);
-            let options = {
-                limit: limit,
-                dir: 'b',
-                filter: {
-                    lazy_load_members: true,
-                    include_redundant_members: true,
-                }
-            }
-            if (end !== null) {
-                options['from'] = end;
-            }
-
-            const response = await this._hsApi.messages(roomId, options, {log}).response();
-            log.set("/messages endpoint response", response);
-
-            await this.deleteWorldReadableRoomData(roomId, log);
-
-            const txn = await this._storage.readWriteTxn([
-                this._storage.storeNames.timelineFragments,
-                this._storage.storeNames.timelineEvents,
-            ]);
-
-            // insert fragment and event records for this room
-            const fragment = {
-                roomId: roomId,
-                id: 0,
-                previousId: null,
-                nextId: null,
-                previousToken: response.start,
-                nextToken: null,
-            };
-            txn.timelineFragments.add(fragment);
-
-            let eventKey = EventKey.defaultLiveKey;
-            for (let i = 0; i < response.chunk.length; i++) {
-                if (i) {
-                    eventKey = eventKey.previousKey();
-                }
-                let txn = await this._storage.readWriteTxn([this._storage.storeNames.timelineEvents]);
-                let eventEntry = createEventEntry(eventKey, roomId, response.chunk[i]);
-                await txn.timelineEvents.tryInsert(eventEntry, log);
-            }
-
-            return response;
-        });
-    }
-
-    async deleteWorldReadableRoomData(roomId, log = null) {
-        return this._platform.logger.wrapOrRun(log, "deleteWorldReadableRoomData", async log => {
-            log.set("id", roomId);
-
-            const txn = await this._storage.readWriteTxn([
-                this._storage.storeNames.timelineFragments,
-                this._storage.storeNames.timelineEvents,
-            ]);
-
-            // clear old records for this room
-            txn.timelineFragments.removeAllForRoom(roomId);
-            txn.timelineEvents.removeAllForRoom(roomId);
-        });
-    }
-
     joinRoom(roomIdOrAlias, log = null) {
         return this._platform.logger.wrapOrRun(log, "joinRoom", async log => {
             const body = await this._hsApi.joinIdOrAlias(roomIdOrAlias, {log}).response();
@@ -1185,22 +1087,13 @@ export class Session {
         });
     }
 
-    async isWorldReadableRoom(roomIdOrAlias, log = null) {
-        return this._platform.logger.wrapOrRun(log, "isWorldReadableRoom", async log => {
-            try {
-                let roomId;
-                if (!roomIdOrAlias.startsWith("!")) {
-                    let response = await this._hsApi.resolveRoomAlias(roomIdOrAlias).response();
-                    roomId = response.room_id;
-                } else {
-                    roomId = roomIdOrAlias;
-                }
-                const body = await this._hsApi.state(roomId, 'm.room.history_visibility', '', {log}).response();
-                return body.history_visibility === 'world_readable';
-            } catch {
-                return false;
-            }
-        });
+    /**
+     * Updates the access token used by the API. Does NOT
+     * change the token in storage.
+     * @param {string} token 
+     */
+    updateAccessToken(token) {
+        this._hsApi.updateAccessToken(token);
     }
 }
 

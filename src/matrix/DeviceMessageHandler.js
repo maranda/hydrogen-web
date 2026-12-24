@@ -1,25 +1,19 @@
 /*
+Copyright 2025 New Vector Ltd.
 Copyright 2020 The Matrix.org Foundation C.I.C.
 
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
+SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Element-Commercial
+Please see LICENSE files in the repository root for full details.
 */
 
-import {OLM_ALGORITHM} from "./e2ee/common.js";
+import {OLM_ALGORITHM} from "./e2ee/common";
 import {countBy, groupBy} from "../utils/groupBy";
 import {LRUCache} from "../utils/LRUCache";
+import {EventEmitter} from "../utils/EventEmitter";
 
-export class DeviceMessageHandler {
+export class DeviceMessageHandler extends EventEmitter{
     constructor({storage, callHandler}) {
+        super();
         this._storage = storage;
         this._olmDecryption = null;
         this._megolmDecryption = null;
@@ -39,6 +33,7 @@ export class DeviceMessageHandler {
     async prepareSync(toDeviceEvents, lock, txn, log) {
         log.set("messageTypes", countBy(toDeviceEvents, e => e.type));
         const encryptedEvents = toDeviceEvents.filter(e => e.type === "m.room.encrypted");
+        this._emitUnencryptedEvents(toDeviceEvents);
         if (!this._olmDecryption) {
             log.log("can't decrypt, encryption not enabled", log.level.Warn);
             return;
@@ -74,6 +69,31 @@ export class DeviceMessageHandler {
     }
 
     async afterSyncCompleted(decryptionResults, deviceTracker, hsApi, log) {
+        await log.wrap("Verifying fingerprint of encrypted toDevice messages", async (log) => {
+            for (const result of decryptionResults) {
+                const sender = result.event.sender;
+                const device = await deviceTracker.deviceForCurveKey(
+                    sender,
+                    result.senderCurve25519Key,
+                    hsApi,
+                    log
+                );
+                result.setDevice(device);
+                if (result.isVerified) {
+                    this.emit("message", { encrypted: result });
+                }
+                else {
+                    log.log({
+                        l: "could not verify olm fingerprint key matches, ignoring",
+                        ed25519Key: result.device.ed25519Key,
+                        claimedEd25519Key: result.claimedEd25519Key,
+                        deviceId: device.deviceId,
+                        userId: device.userId,
+                    });
+                }
+            }
+        });
+        // todo: Refactor the following to use to device messages 
         if (this._callHandler) {
             // if we don't have a device, we need to fetch the device keys the message claims
             // and check the keys, and we should only do network requests during
@@ -101,6 +121,14 @@ export class DeviceMessageHandler {
             }
         }
     }
+
+    _emitUnencryptedEvents(toDeviceEvents) {
+        const unencryptedEvents = toDeviceEvents.filter(e => e.type !== "m.room.encrypted");
+        for (const event of unencryptedEvents) {
+            this.emit("message", { unencrypted: event });
+        }
+    }
+
 }
 
 class SyncPreparation {

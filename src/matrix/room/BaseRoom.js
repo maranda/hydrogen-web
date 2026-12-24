@@ -1,17 +1,9 @@
 /*
+Copyright 2025 New Vector Ltd.
 Copyright 2020 Bruno Windels <bruno@windels.cloud>
 
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
+SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Element-Commercial
+Please see LICENSE files in the repository root for full details.
 */
 
 import {EventEmitter} from "../../utils/EventEmitter";
@@ -26,7 +18,7 @@ import {MemberList} from "./members/MemberList.js";
 import {Heroes} from "./members/Heroes.js";
 import {EventEntry} from "./timeline/entries/EventEntry.js";
 import {ObservedEventMap} from "./ObservedEventMap.js";
-import {DecryptionSource} from "../e2ee/common.js";
+import {DecryptionSource} from "../e2ee/common";
 import {ensureLogItem} from "../../logging/utils";
 import {PowerLevels} from "./PowerLevels.js";
 import {RetainedObservableValue} from "../../observable/value";
@@ -59,6 +51,7 @@ export class BaseRoom extends EventEmitter {
         this._powerLevels = null;
         this._powerLevelLoading = null;
         this._observedMembers = null;
+        this._timelineLoadPromise = null;
     }
 
     async observeStateType(type, txn = undefined) {
@@ -173,7 +166,7 @@ export class BaseRoom extends EventEmitter {
             const isTimelineOpen = this._isTimelineOpen;
             if (isTimelineOpen) {
                 // read to fetch devices if timeline is open
-                stores.push(this._storage.storeNames.deviceIdentities);
+                stores.push(this._storage.storeNames.deviceKeys);
             }
             const writeTxn = await this._storage.readWriteTxn(stores);
             let decryption;
@@ -541,11 +534,25 @@ export class BaseRoom extends EventEmitter {
     }
 
     /** @public */
-    openTimeline(log = null) {
-        return this._platform.logger.wrapOrRun(log, "open timeline", async log => {
+    async openTimeline(log = null) {
+        return await this._platform.logger.wrapOrRun(log, "open timeline", async log => {
+            if (this._timelineLoadPromise) {
+                // This is to prevent races between multiple calls to this method
+                await this._timelineLoadPromise;
+            }
+            let resolve;
+            this._timelineLoadPromise = new Promise(r => {
+                resolve = () => { 
+                    this._timelineLoadPromise = null;
+                    r();
+                };
+            });
             log.set("id", this.id);
             if (this._timeline) {
-                throw new Error("not dealing with load race here for now");
+                log.log({ l: "Returning existing timeline" });
+                resolve();
+                this._timeline.retain();
+                return this._timeline;
             }
             this._timeline = new Timeline({
                 roomId: this.id,
@@ -572,7 +579,10 @@ export class BaseRoom extends EventEmitter {
                 // this also clears this._timeline in the closeCallback
                 this._timeline.dispose();
                 throw err;
+            } finally {
+                resolve();
             }
+            this._timeline.retain();
             return this._timeline;
         });
     }
@@ -610,7 +620,6 @@ export class BaseRoom extends EventEmitter {
 
     dispose() {
         this._roomEncryption?.dispose();
-        this._timeline?.dispose();
     }
 }
 

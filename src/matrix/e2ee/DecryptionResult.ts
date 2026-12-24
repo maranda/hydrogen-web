@@ -1,17 +1,9 @@
 /*
+Copyright 2025 New Vector Ltd.
 Copyright 2020 The Matrix.org Foundation C.I.C.
 
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
+SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Element-Commercial
+Please see LICENSE files in the repository root for full details.
 */
 
 
@@ -26,7 +18,8 @@ limitations under the License.
  *                                      see DeviceTracker
  */
 
-import type {DeviceIdentity} from "../storage/idb/stores/DeviceIdentityStore";
+import {getDeviceEd25519Key} from "./common";
+import type {DeviceKey} from "./common";
 import type {TimelineEvent} from "../storage/types";
 
 type DecryptedEvent = {
@@ -35,7 +28,7 @@ type DecryptedEvent = {
 }
 
 export class DecryptionResult {
-    private device?: DeviceIdentity;
+    public device?: DeviceKey;
 
     constructor(
         public readonly event: DecryptedEvent,
@@ -44,13 +37,13 @@ export class DecryptionResult {
         public readonly encryptedEvent?: TimelineEvent
     ) {}
 
-    setDevice(device: DeviceIdentity): void {
+    setDevice(device: DeviceKey): void {
         this.device = device;
     }
 
     get isVerified(): boolean {
         if (this.device) {
-            const comesFromDevice = this.device.ed25519Key === this.claimedEd25519Key;
+            const comesFromDevice = getDeviceEd25519Key(this.device) === this.claimedEd25519Key;
             return comesFromDevice;
         }
         return false;
@@ -65,11 +58,11 @@ export class DecryptionResult {
     }
 
     get userId(): string | undefined {
-        return this.device?.userId;
+        return this.device?.user_id;
     }
 
     get deviceId(): string | undefined {
-        return this.device?.deviceId;
+        return this.device?.device_id;
     }
 
     get isVerificationUnknown(): boolean {

@@ -1,18 +1,10 @@
 /*
+Copyright 2025 New Vector Ltd.
 Copyright 2020 Bruno Windels <bruno@windels.cloud>
 Copyright 2020 The Matrix.org Foundation C.I.C.
 
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
+SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Element-Commercial
+Please see LICENSE files in the repository root for full details.
 */
 
 import {TimelineViewModel} from "./timeline/TimelineViewModel.js";
@@ -33,6 +25,7 @@ export class RoomViewModel extends ErrorReportViewModel {
     constructor(options) {
         super(options);
         const {room, tileClassForEntry} = options;
+        this._sendReadReceipt = options.sendReadReceipt ?? true;
         this._room = room;
         this._timelineVM = null;
         this._tileClassForEntry = tileClassForEntry ?? defaultTileClassForEntry;
@@ -77,9 +70,10 @@ export class RoomViewModel extends ErrorReportViewModel {
     }
 
     async load() {
-        this.logAndCatch("RoomViewModel.load", async log => {
+        await this.logAndCatch("RoomViewModel.load", async log => {
             this._room.on("change", this._onRoomChange);
             const timeline = await this._room.openTimeline(log);
+            this.track(() => timeline.release());
             this._tileOptions = this.childOptions({
                 session: this.getOption("session"),
                 roomVM: this,
@@ -126,7 +120,7 @@ export class RoomViewModel extends ErrorReportViewModel {
         this._clearUnreadTimout = this.clock.createTimeout(2000);
         try {
             await this._clearUnreadTimout.elapsed();
-            await this._room.clearUnread(log);
+            await this._room.clearUnread(log, this._sendReadReceipt);
             this._clearUnreadTimout = null;
         } catch (err) {
             if (err.name === "AbortError") {
@@ -270,6 +264,14 @@ export class RoomViewModel extends ErrorReportViewModel {
                     await this._processCommandJoin(roomName);
                 } else {
                     this.reportError(new Error("join syntax: /join <room-id>"));
+                }
+                break;
+            case "invite":
+                if (args.length === 1) {
+                    const userId = args[0];
+                    await this._room.inviteUser(userId);
+                } else {
+                    this.reportError(new Error("invite syntax: /invite <user-id>"));
                 }
                 break;
             case "shrug":

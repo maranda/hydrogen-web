@@ -1,23 +1,17 @@
 /*
+Copyright 2025 New Vector Ltd.
 Copyright 2021 The Matrix.org Foundation C.I.C.
 
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
+SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Element-Commercial
+Please see LICENSE files in the repository root for full details.
 */
 
 import {ViewModel} from "../../ViewModel";
 import {RoomDetailsViewModel} from "./RoomDetailsViewModel.js";
 import {MemberListViewModel} from "./MemberListViewModel.js";
 import {MemberDetailsViewModel} from "./MemberDetailsViewModel.js";
+import {InvitePanelViewModel} from "./InvitePanelViewModel";
+import {DeviceVerificationViewModel} from "../verification/DeviceVerificationViewModel";
 
 export class RightPanelViewModel extends ViewModel {
     constructor(options) {
@@ -60,6 +54,7 @@ export class RightPanelViewModel extends ViewModel {
 
     _setupNavigation() {
         this._hookUpdaterToSegment("details", RoomDetailsViewModel, () => { return {room: this._room}; });
+        this._hookUpdaterToSegment("invite", InvitePanelViewModel, () => { return {room: this._room}; });
         this._hookUpdaterToSegment("members", MemberListViewModel, () => this._getMemberListArguments());
         this._hookUpdaterToSegment("member", MemberDetailsViewModel, () => this._getMemberDetailsArguments(),
             () => {
@@ -68,16 +63,37 @@ export class RightPanelViewModel extends ViewModel {
                 this.urlRouter.pushUrl(url);
             }
         );
+        this._hookUpdaterToSegment("verification", DeviceVerificationViewModel, () => {
+            const options = {
+                session: this._session,
+                room: this._room,
+            };
+            const id = this.navigation.path.get("verification").value; 
+            if (typeof id === "string") {
+                /**
+                 * Here id is:
+                 * 1. id of the request when we receive a sas verification request
+                 * 2. id of the user we are trying to verify when we initiate the verification process
+                 */
+                const request = this._session?.crossSigning.get()?.receivedSASVerifications.get(id);
+                const extraOptions = request ? { request } : { userId: id };
+                Object.assign(options, extraOptions);
+            }
+            return options;
+        });
     }
 
-    _hookUpdaterToSegment(segment, viewmodel, argCreator, failCallback) {
+    async _hookUpdaterToSegment(segment, ViewModel, argCreator, failCallback) {
         const observable = this.navigation.observe(segment);
-        const updater = this._setupUpdater(segment, viewmodel, argCreator, failCallback);
+        const updater = await this._setupUpdater(segment, ViewModel, argCreator, failCallback);
         this.track(observable.subscribe(updater));
     }
 
-    _setupUpdater(segment, viewmodel, argCreator, failCallback) {
+    async _setupUpdater(segment, ViewModel, argCreator, failCallback) {
         const updater = async (skipDispose = false) => {
+            if (this._activeViewModel instanceof ViewModel) {
+                return;
+            }
             if (!skipDispose) {
                 this._activeViewModel = this.disposeTracked(this._activeViewModel);
             }
@@ -88,11 +104,11 @@ export class RightPanelViewModel extends ViewModel {
                     failCallback();
                     return;
                 }
-                this._activeViewModel = this.track(new viewmodel(this.childOptions(args)));
+                this._activeViewModel = this.track(new ViewModel(this.childOptions(args)));
             }
             this.emitChange("activeViewModel");
         };
-        updater(true);
+        await updater(true);
         return updater;
     }
 

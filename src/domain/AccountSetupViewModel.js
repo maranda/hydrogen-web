@@ -1,22 +1,14 @@
 /*
+Copyright 2025 New Vector Ltd.
 Copyright 2021 The Matrix.org Foundation C.I.C.
 
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
+SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Element-Commercial
+Please see LICENSE files in the repository root for full details.
 */
 
 import {ViewModel} from "./ViewModel";
 import {KeyType} from "../matrix/ssss/index";
-import {Status} from "./session/settings/KeyBackupViewModel.js";
+import {Status} from "./session/settings/KeyBackupViewModel";
 
 export class AccountSetupViewModel extends ViewModel {
     constructor(options) {
@@ -56,7 +48,7 @@ class DecryptDehydratedDeviceViewModel extends ViewModel {
         super(accountSetupViewModel.options);
         this._accountSetupViewModel = accountSetupViewModel;
         this._isBusy = false;
-        this._status = Status.SetupKey;
+        this._status = Status.SetupWithRecoveryKey;
         this._error = undefined;
         this._decryptedCallback = decryptedCallback;
     }
@@ -92,15 +84,15 @@ class DecryptDehydratedDeviceViewModel extends ViewModel {
     }
 
     showPhraseSetup() {
-        if (this._status === Status.SetupKey) {
-            this._status = Status.SetupPhrase;
+        if (this._status === Status.SetupWithRecoveryKey) {
+            this._status = Status.SetupWithPassphrase;
             this.emitChange("status");
         }
     }
 
     showKeySetup() {
-        if (this._status === Status.SetupPhrase) {
-            this._status = Status.SetupKey;
+        if (this._status === Status.SetupWithPassphrase) {
+            this._status = Status.SetupWithRecoveryKey;
             this.emitChange("status");
         }
     }

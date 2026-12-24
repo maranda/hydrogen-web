@@ -1,17 +1,9 @@
 /*
+Copyright 2025 New Vector Ltd.
 Copyright 2020 Bruno Windels <bruno@windels.cloud>
 
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
+SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Element-Commercial
+Please see LICENSE files in the repository root for full details.
 */
 
 import {GapTile} from "./GapTile.js";
@@ -27,6 +19,7 @@ import {EncryptedEventTile} from "./EncryptedEventTile.js";
 import {EncryptionEnabledTile} from "./EncryptionEnabledTile.js";
 import {MissingAttachmentTile} from "./MissingAttachmentTile.js";
 import {CallTile} from "./CallTile.js";
+import {VerificationTile} from "./VerificationTile.js";
 
 import type {ITile, TileShape} from "./ITile";
 import type {Room} from "../../../../../matrix/room/Room";
@@ -73,6 +66,13 @@ export function tileClassForEntry(entry: TimelineEntry, options: Options): TileC
                         return FileTile;
                     case "m.location":
                         return LocationTile;
+                    case "m.key.verification.request":
+                        const isCrossSigningDisabled = !options.session.features.crossSigning;
+                        const userId = options.session.userId;
+                        if (isCrossSigningDisabled || entry.sender === userId) {
+                            return undefined;
+                        }
+                        return VerificationTile as unknown as TileConstructor;
                     default:
                         // unknown msgtype not rendered
                         return undefined;

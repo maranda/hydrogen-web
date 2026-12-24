@@ -1,20 +1,13 @@
 /*
+Copyright 2025 New Vector Ltd.
 Copyright 2020 Bruno Windels <bruno@windels.cloud>
 
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
+SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Element-Commercial
+Please see LICENSE files in the repository root for full details.
 */
 import {createEnum} from "../../../utils/enum";
 import {AbortError} from "../../../utils/error";
+import {Deferred} from "../../../utils/Deferred";
 import {REDACTION_TYPE} from "../common";
 import {getRelationFromContent, getRelationTarget, setRelationTarget} from "../timeline/relations.js";
 
@@ -40,6 +33,7 @@ export class PendingEvent {
         this._status = SendStatus.Waiting;
         this._sendRequest = null;
         this._attachmentsTotalBytes = 0;
+        this._deferred = new Deferred()
         if (this._attachments) {
             this._attachmentsTotalBytes = Object.values(this._attachments).reduce((t, a) => t + a.size, 0);
         }
@@ -228,9 +222,14 @@ export class PendingEvent {
         this._sendRequest = null;
         // both /send and /redact have the same response format
         this._data.remoteId = response.event_id;
+        this._deferred.resolve(response.event_id);
         log.set("id", this._data.remoteId);
         this._status = SendStatus.Sent;
         this._emitUpdate("status");
+    }
+
+    getRemoteId() {
+        return this._deferred.promise;
     }
 
     dispose() {

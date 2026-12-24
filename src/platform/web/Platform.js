@@ -1,17 +1,9 @@
 /*
+Copyright 2025 New Vector Ltd.
 Copyright 2020 The Matrix.org Foundation C.I.C.
 
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
+SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Element-Commercial
+Please see LICENSE files in the repository root for full details.
 */
 
 import {createFetchRequest} from "./dom/request/fetch.js";
@@ -43,8 +35,7 @@ import {MediaDevicesWrapper} from "./dom/MediaDevices";
 import {DOMWebRTC} from "./dom/WebRTC";
 import {ThemeLoader} from "./theming/ThemeLoader";
 import {TimeFormatter} from "./dom/TimeFormatter";
-import {FeatureSet} from "../../features";
-import {SyncFactory} from "./sync/SyncFactory";
+import {copyPlaintext} from "./dom/utils";
 
 function addScript(src) {
     return new Promise(function (resolve, reject) {
@@ -147,15 +138,21 @@ export class Platform {
         this.onlineStatus = new OnlineStatus();
         this.timeFormatter = new TimeFormatter();
         this._serviceWorkerHandler = null;
+        this.sessionInfoStorage = new SessionInfoStorage(
+            "hydrogen_sessions_v1"
+        );
         if (assetPaths.serviceWorker && "serviceWorker" in navigator) {
-            this._serviceWorkerHandler = new ServiceWorkerHandler();
+            this._serviceWorkerHandler = new ServiceWorkerHandler(
+                this.sessionInfoStorage
+            );
+            this._serviceWorkerHandler.registerAndStart(assetPaths.serviceWorker);
         }
         this.notificationService = undefined;
         // Only try to use crypto when olm is provided
         if(this._assetPaths.olm) {
             this.crypto = new Crypto(cryptoExtras);
         }
-        this.sessionInfoStorage = new SessionInfoStorage("hydrogen_sessions_v1");
+        this.storageFactory = new StorageFactory(this._serviceWorkerHandler);
         this.estimateStorageUsage = estimateStorageUsage;
         if (typeof fetch === "function") {
             this.request = createFetchRequest(this.clock.createTimeout, this._serviceWorkerHandler);
@@ -173,21 +170,10 @@ export class Platform {
         this.mediaDevices = new MediaDevicesWrapper(navigator.mediaDevices);
         this.webRTC = new DOMWebRTC();
         this._themeLoader = import.meta.env.DEV? null: new ThemeLoader(this);
-        this._runSyncInWorker = undefined;
-    }
-
-    get runSyncInWorker() {
-        return this._runSyncInWorker;
     }
 
     async init() {
         try {
-            if (this._serviceWorkerHandler instanceof ServiceWorkerHandler) {
-                // Start the service worker before doing anything else,
-                // to make sure all requests are intercepted by the service worker.
-                await this._serviceWorkerHandler.registerAndStart(this._assetPaths.serviceWorker)
-            }
-
             await this.logger.run("Platform init", async (log) => {
                 if (!this._config) {
                     if (!this._configURL) {
@@ -212,19 +198,6 @@ export class Platform {
                     log.log({ l: "Active theme", name: themeName, variant: themeVariant });
                     await this._themeLoader.setTheme(themeName, themeVariant, log);
                 }
-
-                this.features = await FeatureSet.load(this.settingsStorage);
-                this._runSyncInWorker = this.features.sameSessionInMultipleTabs;
-                if (typeof SharedWorker === "undefined") {
-                    this._runSyncInWorker = false;
-                }
-                if (!window.WebAssembly) {
-                    // Sync worker currently only supports Olm through Wasm.
-                    this._runSyncInWorker = false;
-                }
-
-                this.syncFactory = new SyncFactory({logger: this.logger, runSyncInWorker: this.runSyncInWorker});
-                this.storageFactory = new StorageFactory(this._serviceWorkerHandler, this._runSyncInWorker);
             });
         } catch (err) {
             this._container.innerText = err.message;
@@ -307,6 +280,10 @@ export class Platform {
         }
     }
 
+    async copyPlaintext(text) {
+        return await copyPlaintext(text);
+    }
+
     restart() {
         document.location.reload();
     }
@@ -324,7 +301,8 @@ export class Platform {
                 const file = input.files[0];
                 this._container.removeChild(input);
                 if (file) {
-                    resolve({name: file.name, blob: BlobHandle.fromBlob(file)});
+                    // ok to not filter mimetypes as these are local files
+                    resolve({name: file.name, blob: BlobHandle.fromBlobUnsafe(file)});
                 } else {
                     resolve();
                 }

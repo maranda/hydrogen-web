@@ -1,18 +1,10 @@
 /*
-Copyright 2020 Bruno Windels <bruno@windels.cloud>
+Copyright 2025 New Vector Ltd.
 Copyright 2021 Daniel Fedorin <danila.fedorin@gmail.com>
+Copyright 2020 Bruno Windels <bruno@windels.cloud>
 
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
+SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Element-Commercial
+Please see LICENSE files in the repository root for full details.
 */
 
 import { setAttribute, text, isChildren, classNames, TAG_NAMES, HTML_NS, ClassNames, Child as NonBoundChild} from "./html";
@@ -29,17 +21,17 @@ function objHasFns(obj: ClassNames<unknown>): obj is { [className: string]: bool
     return false;
 }
 
-export type RenderFn<T> = (t: Builder<T>, vm: T) => ViewNode;
-type TextBinding<T> = (T) => string | number | boolean | undefined | null;
-type Child<T> = NonBoundChild | TextBinding<T>;
-type Children<T> = Child<T> | Child<T>[];
+export type RenderFn<T extends IObservableValue> = (t: Builder<T>, vm: T) => ViewNode;
+type TextBinding<T extends IObservableValue> = (T) => string | number | boolean | undefined | null;
+type Child<T extends IObservableValue> = NonBoundChild | TextBinding<T>;
+type Children<T extends IObservableValue> = Child<T> | Child<T>[];
 type EventHandler = ((event: Event) => void);
 type AttributeStaticValue = string | boolean;
-type AttributeBinding<T> = (value: T) => AttributeStaticValue;
-export type AttrValue<T> = AttributeStaticValue | AttributeBinding<T> | EventHandler | ClassNames<T>;
-export type Attributes<T> = { [attribute: string]: AttrValue<T> };
-type ElementFn<T> = (attributes?: Attributes<T> | Children<T>, children?: Children<T>) => Element;
-export type Builder<T> = TemplateBuilder<T> & { [tagName in typeof TAG_NAMES[string][number]]: ElementFn<T> };
+type AttributeBinding<T extends IObservableValue> = (value: T) => AttributeStaticValue;
+export type AttrValue<T extends IObservableValue> = AttributeStaticValue | AttributeBinding<T> | EventHandler | ClassNames<T>;
+export type Attributes<T extends IObservableValue> = { [attribute: string]: AttrValue<T> };
+type ElementFn<T extends IObservableValue> = (attributes?: Attributes<T> | Children<T>, children?: Children<T>) => Element;
+export type Builder<T extends IObservableValue> = TemplateBuilder<T> & { [tagName in typeof TAG_NAMES[string][number]]: ElementFn<T> };
 
 /**
     Bindable template. Renders once, and allows bindings for given nodes. If you need
@@ -394,7 +386,7 @@ for (const [ns, tags] of Object.entries(TAG_NAMES)) {
     }
 }
 
-export class InlineTemplateView<T> extends TemplateView<T> {
+export class InlineTemplateView<T extends IObservableValue> extends TemplateView<T> {
     private _render: RenderFn<T>;
 
     constructor(value: T, render: RenderFn<T>) {

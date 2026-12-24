@@ -1,20 +1,10 @@
 /*
+Copyright 2025 New Vector Ltd.
 Copyright 2022 The Matrix.org Foundation C.I.C.
 
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
+SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Element-Commercial
+Please see LICENSE files in the repository root for full details.
 */
-
-/// <reference types="cypress" />
 
 import * as os from "os";
 import * as childProcess from "child_process";
@@ -36,7 +26,8 @@ export function dockerRun(args: {
     }
 
     return new Promise<string>((resolve, reject) => {
-        childProcess.execFile('docker', [
+        childProcess.execFile('sudo', [
+            "docker",
             "run",
             "--name", args.containerName,
             "-d",
@@ -57,7 +48,8 @@ export function dockerExec(args: {
     params: string[];
 }): Promise<void> {
     return new Promise<void>((resolve, reject) => {
-        childProcess.execFile("docker", [
+        childProcess.execFile("sudo", [
+            "docker",
             "exec", args.containerId,
             ...args.params,
         ], { encoding: 'utf8' }, (err, stdout, stderr) => {
@@ -79,10 +71,12 @@ export function dockerCreateNetwork(args: {
     networkName: string;
 }): Promise<void> {
     return new Promise<void>((resolve, reject) => {
-        childProcess.execFile("docker", [
+        childProcess.execFile("sudo", [
+            "docker",
             "network", 
             "create",
-            args.networkName
+            args.networkName,
+            "--subnet", "172.18.0.0/16"
         ], { encoding: 'utf8' }, (err, stdout, stderr) => {
             if(err) {
                 if (stderr.includes(`network with name ${args.networkName} already exists`)) {
@@ -106,7 +100,8 @@ export async function dockerLogs(args: {
     const stderrFile = args.stderrFile ? await fse.open(args.stderrFile, "w") : "ignore";
 
     await new Promise<void>((resolve) => {
-        childProcess.spawn("docker", [
+        childProcess.spawn("sudo", [
+            "docker",
             "logs",
             args.containerId,
         ], {
@@ -122,7 +117,8 @@ export function dockerStop(args: {
     containerId: string;
 }): Promise<void> {
     return new Promise<void>((resolve, reject) => {
-        childProcess.execFile('docker', [
+        childProcess.execFile('sudo', [
+            "docker",
             "stop",
             args.containerId,
         ], err => {
@@ -138,7 +134,8 @@ export function dockerRm(args: {
     containerId: string;
 }): Promise<void> {
     return new Promise<void>((resolve, reject) => {
-        childProcess.execFile('docker', [
+        childProcess.execFile('sudo', [
+            "docker",
             "rm",
             args.containerId,
         ], err => {
