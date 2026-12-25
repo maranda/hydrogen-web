@@ -24,7 +24,12 @@ export class Room extends BaseRoom {
     constructor(options) {
         super(options);
         this._roomStateHandler = options.roomStateHandler;
-        this._sendQueue = options.sendQueue;
+        this._sendQueue = options.sendQueue || new SendQueue({
+            roomId: this.id,
+            storage: this._storage,
+            hsApi: this._hsApi,
+            pendingEvents: options.pendingEvents,
+        });
         const relationWriter = new RelationWriter({
             roomId: this.id,
             fragmentIdComparer: this._fragmentIdComparer,
